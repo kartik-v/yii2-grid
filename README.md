@@ -68,13 +68,13 @@ For example if you are using the Bootstrap v5.x add the following to the `requir
 Either run:
 
 ```
-$ php composer.phar require kartik-v/yii2-grid "@dev"
+$ php composer.phar require vandalorumrex/yii2-grid "@dev"
 ```
 
 or add
 
 ```
-"kartik-v/yii2-grid": "@dev"
+"vandalorumrex/yii2-grid": "@dev"
 ```
 
 to the ```require``` section of your `composer.json` file.
