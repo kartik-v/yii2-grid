@@ -646,10 +646,10 @@ trait ColumnTrait
     protected function initColumnKey()
     {
         if (!isset($this->columnKey)) {
-            $this->columnKey = hash('crc32', spl_object_hash($this));
+            $this->columnKey = hash('crc32', spl_object_id($this));
         }
     }
-    
+
     /**
      * Filter equal check
      *
@@ -657,7 +657,7 @@ trait ColumnTrait
      * @return bool
      */
     public function isFilterEqual($class) {
-        return !empty($this->filterType) && 
+        return !empty($this->filterType) &&
             ($this->filterType === $class || $this->filterType === "\\{$class}");
     }
 }
