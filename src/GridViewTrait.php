@@ -750,9 +750,8 @@ HTML;
 
     /**
      * Whether to hash export config and prevent data tampering of the export config when transmitting this between
-     * client and server during grid data export. Defaults to `true`. You may set this to `false` if your config
-     * contains dynamic data (like current date time). However, note that when `false` it adds the possibility of
-     * your client data being tampered during grid export when read by server.
+     * client and server during grid data export. Defaults to `true`. PDF export configurations are always signed,
+     * regardless of this setting, because unsigned PDF options could allow unsafe renderer configuration.
      */
     public $hashExportConfig = true;
 
@@ -1194,8 +1193,9 @@ HTML;
             if ($format === self::JSON) {
                 unset($config['jsonReplacer']);
             }
-            $cfg = $this->hashExportConfig ? Json::encode($config) : '';
-            $intCfg = empty($this->hashExportConfig) ? 0 : 1;
+            $hashConfig = $this->hashExportConfig || $format === self::PDF;
+            $cfg = $hashConfig ? Json::encode($config) : '';
+            $intCfg = $hashConfig ? 1 : 0;
             $dataToHash = $this->moduleId.$setting['filename'].$mime.$encoding.$bom.$intCfg.$cfg;
             $hash = Yii::$app->security->hashData($dataToHash, $this->_module->exportEncryptSalt);
             $items[] = [

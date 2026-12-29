@@ -10,9 +10,11 @@
 namespace kartik\grid\controllers;
 
 use Yii;
-use yii\base\InvalidCallException;
 use yii\base\InvalidConfigException;
+use yii\filters\AccessControl;
+use yii\filters\VerbFilter;
 use yii\helpers\Json;
+use yii\web\BadRequestHttpException;
 use yii\web\Controller;
 use yii\web\Response;
 use kartik\base\Config;
@@ -29,6 +31,33 @@ use kartik\grid\Module;
 class ExportController extends Controller
 {
     /**
+     * @inheritdoc
+     */
+    public function behaviors()
+    {
+        $module = $this->module;
+
+        return [
+            'access' => [
+                'class' => AccessControl::class,
+                'only' => ['download'],
+                'rules' => $module instanceof Module ? $module->exportAccessRules : [
+                    [
+                        'allow' => true,
+                        'roles' => ['@'],
+                    ],
+                ],
+            ],
+            'verbs' => [
+                'class' => VerbFilter::class,
+                'actions' => [
+                    'download' => ['POST'],
+                ],
+            ],
+        ];
+    }
+
+    /**
      * Download the exported file
      *
      * @return mixed
@@ -41,7 +70,6 @@ class ExportController extends Controller
          */
         $request = Yii::$app->request;
         $moduleId = $request->post('module_id', Module::MODULE);
-        $module = Config::getModule($moduleId, Module::class);
         $type = $request->post('export_filetype', 'html');
         $name = $request->post('export_filename', Yii::t('kvgrid', 'export'));
         $content = $request->post('export_content', Yii::t('kvgrid', 'No data found'));
@@ -49,22 +77,42 @@ class ExportController extends Controller
         $encoding = $request->post('export_encoding', 'utf-8');
         $bom = $request->post('export_bom', 1);
         $hashConfig = $request->post('hash_export_config', 0);
-        $hashConfig = empty($hashConfig) ? 0 : 1;
         $config = $request->post('export_config', '{}');
-        $cfg = empty($hashConfig) ? '' : $config;
         $oldHash = $request->post('export_hash');
+        if (!is_string($moduleId) || !is_string($type) || !is_string($name) ||
+            !is_string($content) || !is_string($mime) || !is_string($encoding) || !is_string($config) ||
+            !is_string($oldHash) || !is_scalar($bom) || !is_scalar($hashConfig)
+        ) {
+            throw new BadRequestHttpException('Invalid export request.');
+        }
+        $module = Config::getModule($moduleId, Module::class);
+        $hashConfig = empty($hashConfig) ? 0 : 1;
+        $cfg = empty($hashConfig) ? '' : $config;
+        $allowedTypes = [
+            GridView::CSV,
+            GridView::HTML,
+            GridView::TEXT,
+            GridView::EXCEL,
+            GridView::JSON,
+            GridView::PDF,
+        ];
+        if (!in_array($type, $allowedTypes, true) || preg_match('/[\r\n]/', $name.$mime.$encoding)) {
+            throw new BadRequestHttpException('Invalid export request.');
+        }
         $newData = $moduleId.$name.$mime.$encoding.$bom.$hashConfig.$cfg;
         $security = Yii::$app->security;
         $salt = $module->exportEncryptSalt;
         $newHash = $security->hashData($newData, $salt);
-        if (!$security->validateData($oldHash, $salt) || $oldHash !== $newHash) {
-            $params = "\nOld Hash:{$oldHash}\nNew Hash:{$newHash}\n";
-            throw new InvalidCallException("The parameters for yii2-grid export seem to be tampered. Please retry!{$params}");
+        if (!$security->validateData($oldHash, $salt) || !hash_equals($newHash, $oldHash)) {
+            throw new BadRequestHttpException('Invalid export signature.');
         }
         if ($type == GridView::PDF) {
-            $config = Json::decode($config);
+            if ($hashConfig !== '1' && $hashConfig !== 1) {
+                throw new BadRequestHttpException('PDF export configuration must be signed.');
+            }
+            $config = $this->validatePDFConfig(Json::decode($config));
 
-            return $this->generatePDF($content, "{$name}.pdf", $config);
+            return $this->generatePDF($content, $this->sanitizeFilename($name).'.pdf', $config);
         } elseif ($type == GridView::CSV || $type == GridView::TEXT) {
             if ($encoding != 'utf-8') {
                 $content = mb_convert_encoding($content, $encoding, 'utf-8');
@@ -72,7 +120,7 @@ class ExportController extends Controller
                 $content = chr(239).chr(187).chr(191).$content; // add BOM
             }
         }
-        $this->setHttpHeaders($type, $name, $mime, $encoding);
+        $this->setHttpHeaders($type, $this->sanitizeFilename($name), $mime, $encoding);
 
         return $content;
     }
@@ -89,6 +137,7 @@ class ExportController extends Controller
     protected function generatePDF($content, $filename, $config = [])
     {
         unset($config['contentBefore'], $config['contentAfter']);
+        $config['destination'] = Pdf::DEST_BROWSER;
         $config['filename'] = $filename;
         $config['methods']['SetAuthor'] = [Yii::t('kvgrid', 'Krajee Solutions')];
         $config['methods']['SetCreator'] = [Yii::t('kvgrid', 'Krajee Yii2 Grid Export Extension')];
@@ -96,6 +145,57 @@ class ExportController extends Controller
         $pdf = new Pdf($config);
 
         return $pdf->render();
+    }
+
+    /**
+     * Validates PDF options that must never be controlled by an export request.
+     *
+     * @param mixed $config the decoded PDF configuration
+     *
+     * @return array
+     *
+     * @throws BadRequestHttpException
+     */
+    protected function validatePDFConfig($config)
+    {
+        if (!is_array($config)) {
+            throw new BadRequestHttpException('Invalid PDF export configuration.');
+        }
+        $allowedOptions = [
+            'mode',
+            'format',
+            'defaultFontSize',
+            'defaultFont',
+            'marginLeft',
+            'marginRight',
+            'marginTop',
+            'marginBottom',
+            'marginHeader',
+            'marginFooter',
+            'orientation',
+            'cssFile',
+            'cssInline',
+        ];
+        if (array_diff(array_keys($config), $allowedOptions)) {
+            throw new BadRequestHttpException('Invalid PDF export configuration.');
+        }
+
+        return $config;
+    }
+
+    /**
+     * Sanitizes a download filename while preserving the existing base-name behavior.
+     *
+     * @param mixed $name the requested filename
+     *
+     * @return string
+     */
+    protected function sanitizeFilename($name)
+    {
+        $name = basename((string)$name);
+        $name = preg_replace('/[^a-zA-Z0-9_-]+/', '-', $name);
+
+        return trim($name, '-_') ?: 'export';
     }
 
     /**
